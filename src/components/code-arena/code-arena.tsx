@@ -37,7 +37,8 @@ export function CodeArena() {
 
   // Models
   const [models, setModels] = useState<ArenaModel[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsLoadFailed, setModelsLoadFailed] = useState(false);
 
   // Results
   const [isLoading, setIsLoading] = useState(false);
@@ -57,34 +58,45 @@ export function CodeArena() {
   // ---------------------------------------------------------------------------
   // Load code models when identity is resolved
   // ---------------------------------------------------------------------------
-  const loadModels = useCallback(async () => {
+  const loadModels = useCallback(async (signal: AbortSignal) => {
+    if (signal.aborted) return;
     setModelsLoading(true);
+    setModelsLoadFailed(false);
+    setModels([]);
+    setSelectedModelIds([]);
     try {
-      const response = await fetch("/api/code-models");
-      if (!response.ok) {
-        console.error("Failed to load code models");
-        return;
-      }
+      const response = await fetch("/api/code-models", { signal });
+      if (!response.ok) throw new Error(`Code models HTTP ${response.status}`);
       const data = (await response.json()) as { status: string; models: ArenaModel[] };
-      if (data.status === "success") {
-        setModels(data.models);
-        if (data.models.length >= 2) {
-          setSelectedModelIds([data.models[0].id, data.models[1].id]);
-        }
+      if (data.status !== "success" || !Array.isArray(data.models)) {
+        throw new Error("Invalid code models response");
+      }
+      if (signal.aborted) return;
+      setModels(data.models);
+      if (data.models.length >= CODE_MODEL_MIN_SELECT) {
+        setSelectedModelIds(data.models.slice(0, CODE_MODEL_MIN_SELECT).map((model) => model.id));
       }
     } catch (err) {
+      if (signal.aborted) return;
       console.error("Code models load error:", err);
+      setModelsLoadFailed(true);
     } finally {
-      setModelsLoading(false);
+      if (!signal.aborted) setModelsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (identityMode === "guest" || identityMode === "user") {
-      // async dispatch to avoid synchronous setState within effect
-      void Promise.resolve().then(() => loadModels());
-    }
+    if (identityMode !== "guest" && identityMode !== "user") return;
+    const controller = new AbortController();
+    void Promise.resolve().then(() => loadModels(controller.signal));
+    return () => controller.abort();
   }, [identityMode, loadModels]);
+
+  const canCompareModels =
+    !modelsLoading &&
+    !modelsLoadFailed &&
+    models.length >= CODE_MODEL_MIN_SELECT &&
+    selectedModelIds.length >= CODE_MODEL_MIN_SELECT;
 
   // ---------------------------------------------------------------------------
   // Handlers
@@ -100,17 +112,13 @@ export function CodeArena() {
   }
 
   async function handleSubmit() {
+    if (isLoading || !canCompareModels) return;
     setErrorMessage(null);
 
     if (!prompt.trim()) {
       setErrorMessage("Введите задачу.");
       return;
     }
-    if (selectedModelIds.length < CODE_MODEL_MIN_SELECT) {
-      setErrorMessage(`Выберите минимум ${CODE_MODEL_MIN_SELECT} модели.`);
-      return;
-    }
-
     setIsLoading(true);
     setResponses([]);
     setTaskId(null);
@@ -316,8 +324,14 @@ export function CodeArena() {
                 <div className="h-14 animate-pulse rounded-2xl bg-white/10" />
                 <div className="h-14 animate-pulse rounded-2xl bg-white/10" />
               </>
-            ) : models.length === 0 ? (
-              <p className="text-sm text-slate-400">Нет доступных моделей для Code Arena.</p>
+            ) : modelsLoadFailed ? (
+              <p role="alert" className="text-sm text-red-200">
+                Не удалось загрузить список моделей. Обновите страницу, чтобы попробовать снова.
+              </p>
+            ) : models.length < CODE_MODEL_MIN_SELECT ? (
+              <p role="status" className="text-sm text-slate-400">
+                Сейчас доступно моделей: {models.length}. Для сравнения нужно минимум {CODE_MODEL_MIN_SELECT}.
+              </p>
             ) : (
               models.map((model) => {
                 const isSelected = selectedModelIds.includes(model.id);
@@ -366,7 +380,7 @@ export function CodeArena() {
 
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
           <button
-            disabled={isLoading || modelsLoading}
+            disabled={isLoading || !canCompareModels}
             onClick={handleSubmit}
             className="inline-flex min-h-11 items-center justify-center rounded-full border border-violet-300/60 bg-violet-600 px-6 py-3 text-center text-sm font-extrabold leading-5 text-white shadow-lg shadow-violet-950/35 transition hover:border-violet-200 hover:bg-violet-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-violet-200 disabled:cursor-not-allowed disabled:border-slate-500/30 disabled:bg-slate-700 disabled:text-slate-200 disabled:shadow-none"
             type="button"
